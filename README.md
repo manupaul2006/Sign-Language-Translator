@@ -64,6 +64,10 @@ install_windows.bat
    - **Windows (PowerShell):** `.venv\Scripts\Activate.ps1`
    - **macOS / Linux:** `source .venv/bin/activate`
 
+   #### if you are getting any security issues while running the above windows commands then paste this in terminal
+   ```bash
+   Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+   ```
 2. Install dependencies:
 
    ```bash
