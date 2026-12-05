@@ -1,0 +1,6 @@
+# Recommended interpreter: Python 3.11 (64-bit)
+numpy==1.26.4
+mediapipe==0.10.21
+scikit-learn==1.5.2
+joblib==1.4.2
+pyperclip==1.9.0

@@ -1,1 +1,11 @@
-/dataset
+.venv/
+__pycache__/
+*.py[cod]
+models/*.joblib
+outputs/*.json
+outputs/*.csv
+outputs/*.txt
+dataset/images/*/
+dataset/landmarks/*/
+!dataset/images/.gitkeep
+!dataset/landmarks/.gitkeep
