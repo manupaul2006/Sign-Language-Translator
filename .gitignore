@@ -5,5 +5,5 @@ models/*.joblib
 outputs/*.json
 outputs/*.csv
 outputs/*.txt
-asl_dataset/*
+isl_ds/*
 dataset/*

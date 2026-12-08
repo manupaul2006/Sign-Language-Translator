@@ -10,4 +10,10 @@ from prepare_external_dataset import parse_args, prepare_dataset
 
 if __name__ == "__main__":
     arguments = parse_args()
-    prepare_dataset(arguments.input.resolve(), arguments.output.resolve())
+    prepare_dataset(
+        arguments.input.resolve(),
+        arguments.output.resolve(),
+        debug_failed=arguments.debug_failed,
+        skip_jz=arguments.skip_jz,
+        max_per_class=arguments.max_per_class,
+    )
