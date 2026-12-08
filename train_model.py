@@ -1,4 +1,4 @@
-"""Train and compare static ASL landmark classifiers from collector JSON files."""
+"""Train the ASL static-letter model from external image datasets ONLY."""
 
 from __future__ import annotations
 
@@ -23,67 +23,108 @@ from asl.features import FEATURE_COUNT, make_feature_vector
 
 
 ROOT = Path(__file__).resolve().parent
-LANDMARK_DIR = ROOT / "dataset" / "landmarks"
+EXTERNAL_LANDMARK_DIR = ROOT / "dataset" / "external_landmarks"
+EXTERNAL_IMAGE_DIR = ROOT / "external_dataset"
 MODEL_DIR = ROOT / "models"
 OUTPUT_DIR = ROOT / "outputs"
-STATIC_LABELS = [chr(code) for code in range(ord("A"), ord("Z") + 1) if chr(code) not in {"J", "Z"}]
+STATIC_LABELS = [letter for letter in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" if letter not in {"J", "Z"}]
+EXTERNAL_SOURCE_MARKER = "external_image_dataset_only"
 MIN_SAMPLES_PER_CLASS = 2
-RECOMMENDED_SAMPLES_PER_CLASS = 30
-R_LABEL = "R"
-R_MIN_SAMPLES = 2
+MIN_R_SAMPLES = 2
+RECOMMENDED_SAMPLES_PER_CLASS = 50
+MAX_CV_SAMPLES_PER_CLASS = 500
 
 
-def load_dataset() -> tuple[np.ndarray, np.ndarray, Counter]:
+def load_external_dataset() -> tuple[np.ndarray, np.ndarray, Counter]:
+    """Read only landmarks explicitly marked as imported external images.
+
+    This function never checks dataset/landmarks, webcam captures, or any
+    other personal/local collection folder.
+    """
+    if not EXTERNAL_LANDMARK_DIR.is_dir():
+        raise FileNotFoundError(
+            "External landmarks are missing. Put a labelled public dataset in external_dataset/<LETTER>/ "
+            "and run: py prepare_external_dataset.py"
+        )
+
     features: list[np.ndarray] = []
     labels: list[str] = []
     counts: Counter = Counter()
-    skipped = 0
+    skipped_unmarked = 0
+    skipped_invalid = 0
 
-    for label in STATIC_LABELS:
-        label_folder = LANDMARK_DIR / label
-        if not label_folder.exists():
+    for label_folder in sorted(EXTERNAL_LANDMARK_DIR.iterdir()):
+        if not label_folder.is_dir():
+            continue
+        label = label_folder.name.strip().upper()
+        if label not in STATIC_LABELS:
             continue
 
-        for json_path in sorted(label_folder.glob("*.json")):
+        for json_path in sorted(label_folder.glob("external_*.json")):
             try:
                 with json_path.open("r", encoding="utf-8") as file:
                     sample = json.load(file)
 
-                hands = sample.get("hands") or []
-                if not hands:
-                    skipped += 1
+                # Provenance gate: even files copied into this folder are ignored
+                # unless created by the external-image importer.
+                if sample.get("source") != EXTERNAL_SOURCE_MARKER:
+                    skipped_unmarked += 1
+                    continue
+                if str(sample.get("label", "")).strip().upper() != label:
+                    skipped_invalid += 1
                     continue
 
+                hands = sample.get("hands") or []
+                if not hands:
+                    skipped_invalid += 1
+                    continue
                 hand = hands[0]
                 normalized = hand.get("landmarks_normalized")
                 side = hand.get("handedness", sample.get("handedness", "Unknown"))
                 vector = make_feature_vector(normalized, side)
                 if vector.shape != (FEATURE_COUNT,) or not np.isfinite(vector).all():
-                    skipped += 1
+                    skipped_invalid += 1
                     continue
 
                 features.append(vector)
                 labels.append(label)
                 counts[label] += 1
             except (OSError, json.JSONDecodeError, KeyError, TypeError, ValueError):
-                skipped += 1
+                skipped_invalid += 1
 
-    if skipped:
-        print(f"Skipped {skipped} missing, malformed, or invalid sample file(s).")
+    if skipped_unmarked:
+        print(f"Ignored {skipped_unmarked} file(s) without the external-only source marker.")
+    if skipped_invalid:
+        print(f"Ignored {skipped_invalid} malformed or invalid external landmark file(s).")
 
     if not features:
+        raw_images_exist = EXTERNAL_IMAGE_DIR.exists() and any(
+            path.is_file() and path.suffix.lower() in {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
+            for path in EXTERNAL_IMAGE_DIR.rglob("*")
+        )
+        if raw_images_exist:
+            raise RuntimeError(
+                "External image files exist, but no imported external landmarks were found. "
+                "Run py prepare_external_dataset.py first."
+            )
         raise RuntimeError(
-            "No training samples found. Run collect_data.py first and capture static letters."
+            "No external dataset samples found. Add public dataset images under external_dataset/<LETTER>/ "
+            "and run py prepare_external_dataset.py. Webcam-collected files are deliberately not supported."
+        )
+
+    if counts.get("R", 0) < MIN_R_SAMPLES:
+        raise RuntimeError(
+            "The external dataset must contain at least 2 valid R images. "
+            "Add more correctly labelled samples to external_dataset/R/ and re-run the importer."
         )
 
     return np.vstack(features), np.asarray(labels), counts
 
 
 def build_candidates() -> dict[str, object]:
-    """Return two robust tree models; CV chooses which works better on this dataset."""
     return {
         "ExtraTreesClassifier": ExtraTreesClassifier(
-            n_estimators=450,
+            n_estimators=350,
             max_features="sqrt",
             min_samples_leaf=1,
             class_weight="balanced",
@@ -91,7 +132,7 @@ def build_candidates() -> dict[str, object]:
             n_jobs=-1,
         ),
         "RandomForestClassifier": RandomForestClassifier(
-            n_estimators=450,
+            n_estimators=350,
             max_features="sqrt",
             min_samples_leaf=1,
             class_weight="balanced_subsample",
@@ -105,118 +146,89 @@ def main() -> None:
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    X, y, counts = load_dataset()
-
-    print("\n=== Dataset summary ===")
-    for label in STATIC_LABELS:
-        count = counts.get(label, 0)
-        suffix = "  <-- R (required)" if label == R_LABEL else ""
-        print(f"{label}: {count}{suffix}")
-
-    if counts.get(R_LABEL, 0) < R_MIN_SAMPLES:
-        raise RuntimeError(
-            "R cannot be trained yet because fewer than 2 valid R samples were found. "
-            "Run collect_data.py, press R to select the R label, collect at least 2 samples "
-            "(30-50 varied samples are recommended), then train again."
-        )
-
+    X, y, counts = load_external_dataset()
     usable_labels = sorted(label for label, count in counts.items() if count >= MIN_SAMPLES_PER_CLASS)
     excluded = sorted(label for label, count in counts.items() if count < MIN_SAMPLES_PER_CLASS)
-    if excluded:
-        print("\nExcluded classes with fewer than 2 samples:", ", ".join(excluded))
 
-    keep = np.asarray([label in usable_labels for label in y])
+    print("\n=== EXTERNAL DATASET ONLY ===")
+    print(f"Training images converted to landmarks: {len(y)}")
+    for label in STATIC_LABELS:
+        number = counts.get(label, 0)
+        if number:
+            print(f"{label}: {number}")
+    if excluded:
+        print("Excluded classes with fewer than 2 samples:", ", ".join(excluded))
+
+    keep = np.isin(y, usable_labels)
     X = X[keep]
     y = y[keep]
     class_counts = Counter(y)
-
     if len(usable_labels) < 2:
-        raise RuntimeError("At least 2 static letter classes with 2 or more samples each are required.")
+        raise RuntimeError("At least two static ASL letter classes need 2 or more external samples each.")
+    if "R" not in usable_labels:
+        raise RuntimeError("R is not present in the external dataset with enough valid samples.")
 
     smallest_class = min(class_counts.values())
     n_splits = min(5, smallest_class)
-    if n_splits < 2:
-        raise RuntimeError("Every included class needs at least 2 samples for evaluation.")
 
-    low_sample_classes = [label for label, count in class_counts.items() if count < RECOMMENDED_SAMPLES_PER_CLASS]
-    if low_sample_classes:
+    # Balanced deterministic evaluation subset bounds training/evaluation cost
+    # for very large public datasets. Final model still uses every valid sample.
+    rng = np.random.default_rng(42)
+    selected: list[int] = []
+    for label in usable_labels:
+        class_indices = np.flatnonzero(y == label)
+        take = min(len(class_indices), MAX_CV_SAMPLES_PER_CLASS)
+        selected.extend(rng.choice(class_indices, size=take, replace=False).tolist())
+    evaluation_indices = np.asarray(selected, dtype=np.int64)
+    X_eval = X[evaluation_indices]
+    y_eval = y[evaluation_indices]
+
+    low_classes = [label for label in usable_labels if class_counts[label] < RECOMMENDED_SAMPLES_PER_CLASS]
+    if low_classes:
         print(
-            "\nAccuracy may be unstable. Aim for at least "
-            f"{RECOMMENDED_SAMPLES_PER_CLASS} varied samples per letter. Low-sample classes: "
-            + ", ".join(f"{label} ({class_counts[label]})" for label in low_sample_classes)
+            "\nFor better generalization, aim for at least "
+            f"{RECOMMENDED_SAMPLES_PER_CLASS} varied external images per letter. Low-count classes: "
+            + ", ".join(f"{label} ({class_counts[label]})" for label in low_classes)
         )
 
     cv = StratifiedKFold(n_splits=n_splits, shuffle=True, random_state=42)
-    scoring = {
-        "macro_precision": "precision_macro",
-        "macro_f1": "f1_macro",
-        "accuracy": "accuracy",
-    }
-
-    print(f"\nComparing models with {n_splits}-fold stratified cross-validation...")
-    candidate_results: dict[str, dict[str, float]] = {}
+    scoring = {"macro_precision": "precision_macro", "macro_f1": "f1_macro", "accuracy": "accuracy"}
     candidates = build_candidates()
+    candidate_results: dict[str, dict[str, float]] = {}
     best_name: str | None = None
-    best_score = -1.0
-    best_f1 = -1.0
+    best_key = (-1.0, -1.0)
 
+    print(f"\nComparing classifiers using {n_splits}-fold stratified cross-validation...")
     for name, estimator in candidates.items():
-        scores = cross_validate(
-            estimator,
-            X,
-            y,
-            cv=cv,
-            scoring=scoring,
-            n_jobs=1,
-            error_score="raise",
-        )
-        mean_precision = float(np.mean(scores["test_macro_precision"]))
-        mean_f1 = float(np.mean(scores["test_macro_f1"]))
-        mean_accuracy = float(np.mean(scores["test_accuracy"]))
-        candidate_results[name] = {
-            "macro_precision": mean_precision,
-            "macro_f1": mean_f1,
-            "accuracy": mean_accuracy,
+        scores = cross_validate(estimator, X_eval, y_eval, cv=cv, scoring=scoring, n_jobs=1, error_score="raise")
+        result = {
+            "macro_precision": float(np.mean(scores["test_macro_precision"])),
+            "macro_f1": float(np.mean(scores["test_macro_f1"])),
+            "accuracy": float(np.mean(scores["test_accuracy"])),
         }
+        candidate_results[name] = result
         print(
-            f"{name}: macro precision={mean_precision:.3f}, "
-            f"macro F1={mean_f1:.3f}, accuracy={mean_accuracy:.3f}"
+            f"{name}: precision={result['macro_precision']:.3f}, "
+            f"macro-F1={result['macro_f1']:.3f}, accuracy={result['accuracy']:.3f}"
         )
-
-        # Prefer precision (fewer wrong letters); use macro F1 as a tie-breaker.
-        if (mean_precision, mean_f1) > (best_score, best_f1):
+        key = (result["macro_precision"], result["macro_f1"])
+        if key > best_key:
+            best_key = key
             best_name = name
-            best_score = mean_precision
-            best_f1 = mean_f1
 
     if best_name is None:
-        raise RuntimeError("Model comparison failed; no valid classifier was selected.")
+        raise RuntimeError("Could not select a classifier from the external dataset.")
 
+    print(f"\nSelected classifier: {best_name}")
     final_model = candidates[best_name]
-    print(f"\nSelected model: {best_name}")
+    oof = cross_val_predict(clone(final_model), X_eval, y_eval, cv=cv, n_jobs=1, method="predict")
+    cv_accuracy = float(accuracy_score(y_eval, oof))
+    cv_precision = float(precision_score(y_eval, oof, average="macro", zero_division=0))
+    cv_f1 = float(f1_score(y_eval, oof, average="macro", zero_division=0))
+    report = classification_report(y_eval, oof, labels=usable_labels, output_dict=True, zero_division=0)
+    matrix = confusion_matrix(y_eval, oof, labels=usable_labels)
 
-    # Out-of-fold predictions give a fairer diagnostic than testing on training samples.
-    oof_predictions = cross_val_predict(
-        clone(final_model),
-        X,
-        y,
-        cv=cv,
-        n_jobs=1,
-        method="predict",
-    )
-    cv_accuracy = float(accuracy_score(y, oof_predictions))
-    cv_precision = float(precision_score(y, oof_predictions, average="macro", zero_division=0))
-    cv_f1 = float(f1_score(y, oof_predictions, average="macro", zero_division=0))
-    report = classification_report(
-        y,
-        oof_predictions,
-        labels=usable_labels,
-        output_dict=True,
-        zero_division=0,
-    )
-    matrix = confusion_matrix(y, oof_predictions, labels=usable_labels)
-
-    # Final production model is fitted on every valid collected sample.
+    # The production estimator is fitted ONLY on converted external images.
     final_model.fit(X, y)
     model_path = MODEL_DIR / "static_random_forest.joblib"
     joblib.dump(
@@ -226,6 +238,8 @@ def main() -> None:
             "feature_count": FEATURE_COUNT,
             "model_type": best_name,
             "supported_letters": usable_labels,
+            "training_source": EXTERNAL_SOURCE_MARKER,
+            "training_sample_count": int(len(y)),
             "cross_validation_folds": n_splits,
         },
         model_path,
@@ -233,42 +247,41 @@ def main() -> None:
 
     metrics = {
         "model": best_name,
+        "training_source": EXTERNAL_SOURCE_MARKER,
         "feature_count": FEATURE_COUNT,
         "supported_letters": usable_labels,
-        "r_samples": int(counts.get(R_LABEL, 0)),
-        "total_samples_used": int(len(y)),
-        "class_counts": dict(class_counts),
+        "total_external_samples_used": int(len(y)),
+        "external_class_counts": dict(class_counts),
         "cross_validation_folds": n_splits,
+        "cross_validation_samples": int(len(y_eval)),
+        "max_cv_samples_per_class": MAX_CV_SAMPLES_PER_CLASS,
         "cross_validation_accuracy": cv_accuracy,
         "cross_validation_macro_precision": cv_precision,
         "cross_validation_macro_f1": cv_f1,
         "candidate_comparison": candidate_results,
         "classification_report_out_of_fold": report,
         "note": (
-            "Metrics use stratified out-of-fold predictions. Samples from the same signer or "
-            "recording session can still be similar, so this is not a final test of performance "
-            "on new people. Collect varied samples from different sessions, distances, angles, "
-            "lighting conditions, and both hands where appropriate."
+            "Training data came exclusively from the external image dataset. The final model was fitted "
+            "on all valid imported external samples. Cross-validation is an internal estimate; similar "
+            "images or signers may occur across folds. Keep a separate untouched test split for a true "
+            "generalization estimate."
         ),
     }
-    metrics_path = OUTPUT_DIR / "training_metrics.json"
-    with metrics_path.open("w", encoding="utf-8") as file:
+    with (OUTPUT_DIR / "training_metrics.json").open("w", encoding="utf-8") as file:
         json.dump(metrics, file, indent=2)
 
-    matrix_path = OUTPUT_DIR / "confusion_matrix.csv"
-    with matrix_path.open("w", encoding="utf-8", newline="") as file:
+    with (OUTPUT_DIR / "confusion_matrix.csv").open("w", encoding="utf-8", newline="") as file:
         file.write("," + ",".join(usable_labels) + "\n")
         for label, row in zip(usable_labels, matrix):
             file.write(label + "," + ",".join(str(int(value)) for value in row) + "\n")
 
-    print(f"\nTraining complete. Model saved to: {model_path}")
+    print(f"\nModel saved: {model_path}")
+    print(f"External training samples used: {len(y)}")
     print(f"Cross-validation accuracy: {cv_accuracy:.3f}")
     print(f"Cross-validation macro precision: {cv_precision:.3f}")
     print(f"Cross-validation macro F1: {cv_f1:.3f}")
-    print(f"Metrics saved to: {metrics_path}")
-    print(f"Confusion matrix saved to: {matrix_path}")
-    print("\nR is included in the trained static-letter model.")
-    print("J and Z remain dynamic gestures and still need a separate sequence model.\n")
+    print("Training source: EXTERNAL DATASET ONLY")
+    print("J and Z are movement-based and require a separate sequence model.")
 
 
 if __name__ == "__main__":

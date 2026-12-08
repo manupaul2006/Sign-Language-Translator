@@ -72,11 +72,18 @@ def draw_wrapped_text(frame, text: str, x: int, y: int, max_chars: int = 40) -> 
 def main() -> None:
     if not MODEL_PATH.exists():
         raise FileNotFoundError(
-            "Trained model not found. First collect samples with collect_data.py, "
-            "then run train_model.py."
+            "External-data model not found. Put a labelled public dataset in external_dataset/<LETTER>/, "
+            "run prepare_external_dataset.py, then run train_model.py."
         )
 
     bundle = joblib.load(MODEL_PATH)
+    if bundle.get("training_source") != "external_image_dataset_only":
+        raise RuntimeError(
+            "This model is not verified as external-dataset-only. Rebuild it by running "
+            "prepare_external_dataset.py followed by train_model.py. The recognizer will not load "
+            "legacy models with unknown training provenance."
+        )
+
     model = bundle["model"]
     supported = set(bundle.get("supported_letters", model.classes_))
     model_feature_count = bundle.get("feature_count", FEATURE_COUNT)
@@ -87,11 +94,11 @@ def main() -> None:
         )
 
     print("Model classes:", ", ".join(sorted(supported)))
+    print("Model training source: external image dataset ONLY")
     if "R" not in supported:
         raise RuntimeError(
-            "R is missing from the trained model. The updated collector now lets you select R. "
-            "Collect at least 2 R samples (30-50 varied samples are recommended), then run "
-            "train_model.py again."
+            "R is missing from this external-only model. Add at least 2 correctly labelled images "
+            "to external_dataset/R/, run prepare_external_dataset.py, then run train_model.py again."
         )
 
     camera = open_camera()
