@@ -11,8 +11,8 @@ Dynamic letters (J and Z):
   - Sequences are saved as ordered landmark frames under dataset/sequences/J or Z.
 
 Other controls:
-  A-Z       Select the dataset label (Q is a normal label now).
-  R         Reset the duplicate-pose lock; also discard an active J/Z recording.
+  A-Z       Select any alphabet label, including Q and R.
+  BACKSPACE Reset the duplicate-pose lock; also discard an active J/Z recording.
   ESC       Close the camera window.
 
 The script keeps the static JSON format expected by the existing MVP pipeline.
@@ -242,7 +242,7 @@ def main() -> None:
 
     print("\n=== ASL A-Z Dataset Collector ===")
     print("A-Z = select label | SPACE = capture pose / start-stop J-Z recording")
-    print("R = reset duplicate lock (or discard active sequence) | ESC = quit")
+    print("BACKSPACE = reset duplicate lock (or discard active sequence) | ESC = quit")
     print("J/Z: select the letter, press SPACE, perform the full motion, press SPACE again.\n")
 
     try:
@@ -387,17 +387,18 @@ def main() -> None:
                             cv2.FONT_HERSHEY_SIMPLEX, 0.52, (220, 220, 220), 1)
                 cv2.putText(display, status[:88], (12, 84),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.46, (100, 240, 255), 1)
-                cv2.putText(display, "A-Z: label | SPACE: capture/record | R: reset/discard | ESC: quit",
+                cv2.putText(display, "A-Z: label | SPACE: capture/record | BACKSPACE: reset | ESC: quit",
                             (12, 105), cv2.FONT_HERSHEY_SIMPLEX, 0.38, (200, 200, 200), 1)
                 cv2.imshow("ASL A-Z Dataset Collector", display)
 
                 key = cv2.waitKey(1) & 0xFF
 
-                # ESC closes the app. Q is now available as an alphabet label.
+                # ESC closes the app. Every A-Z key (including Q and R) selects a label.
                 if key == 27:
                     break
 
-                if key in (ord("r"), ord("R")):
+                # Backspace is not an alphabet key, so it can safely reset the lock.
+                if key in (8, 127):
                     if recording:
                         sequence_frames.clear()
                         recording = False
@@ -405,7 +406,8 @@ def main() -> None:
                         recording_hand_side = None
                         status = "Active sequence discarded"
                     last_saved_pose = None
-                    status = "Duplicate-pose lock reset" if label not in DYNAMIC_LABELS else status
+                    if label not in DYNAMIC_LABELS:
+                        status = "Duplicate-pose lock reset"
 
                 elif key == 32:  # SPACE
                     if label in DYNAMIC_LABELS:

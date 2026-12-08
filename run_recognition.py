@@ -1,7 +1,8 @@
-"""Run real-time static ASL alphabet recognition with a webcam."""
+"""Run fast, confidence-smoothed static ASL alphabet recognition with a webcam."""
 
 from __future__ import annotations
 
+from collections import deque
 import platform
 from datetime import datetime
 from pathlib import Path
@@ -12,7 +13,7 @@ import joblib
 import mediapipe as mp
 import numpy as np
 
-from asl.features import make_feature_vector, normalize_hand
+from asl.features import FEATURE_COUNT, make_feature_vector, normalize_hand
 from asl.text_buffer import TextBuffer
 
 
@@ -20,10 +21,14 @@ ROOT = Path(__file__).resolve().parent
 MODEL_PATH = ROOT / "models" / "static_random_forest.joblib"
 OUTPUT_DIR = ROOT / "outputs"
 CAMERA_INDEX = 0
-CONFIDENCE_THRESHOLD = 0.60
-STABILITY_SECONDS = 0.45
-COOLDOWN_SECONDS = 1.0
-NEUTRAL_REARM_SECONDS = 0.20
+
+# Fast response settings. The three-frame probability average helps suppress flicker.
+CONFIDENCE_THRESHOLD = 0.62
+MIN_CONFIDENCE_MARGIN = 0.08
+STABILITY_SECONDS = 0.14
+COOLDOWN_SECONDS = 0.08
+NEUTRAL_REARM_SECONDS = 0.12
+PROBABILITY_HISTORY_SIZE = 3
 
 mp_hands = mp.solutions.hands
 mp_drawing = mp.solutions.drawing_utils
@@ -73,11 +78,25 @@ def main() -> None:
 
     bundle = joblib.load(MODEL_PATH)
     model = bundle["model"]
-    supported = set(bundle["supported_letters"])
+    supported = set(bundle.get("supported_letters", model.classes_))
+    model_feature_count = bundle.get("feature_count", FEATURE_COUNT)
+    if model_feature_count != FEATURE_COUNT:
+        raise RuntimeError(
+            f"This model expects {model_feature_count} features, but the current feature code "
+            f"creates {FEATURE_COUNT}. Retrain the model using this project's asl.features module."
+        )
+
     print("Model classes:", ", ".join(sorted(supported)))
+    if "R" not in supported:
+        raise RuntimeError(
+            "R is missing from the trained model. The updated collector now lets you select R. "
+            "Collect at least 2 R samples (30-50 varied samples are recommended), then run "
+            "train_model.py again."
+        )
 
     camera = open_camera()
     if not camera.isOpened():
+        camera.release()
         raise RuntimeError("Could not open webcam. Close other camera apps and try again.")
 
     text_buffer = TextBuffer()
@@ -90,12 +109,14 @@ def main() -> None:
     prediction_text = "Show one hand"
     confidence = 0.0
     status = "Ready"
+    probability_history: deque[np.ndarray] = deque(maxlen=PROBABILITY_HISTORY_SIZE)
 
     print("\n=== ASL Live Recognition ===")
     print("SPACE = space | BACKSPACE = delete | C = clear | P = copy | D = save TXT | Q = quit")
-    print("Hold a sign steadily. To repeat the same letter, remove your hand briefly first.\n")
+    print("Recognition is tuned for a quick response. Remove your hand briefly to repeat the same letter.\n")
 
     try:
+        # model_complexity=0 keeps inference lightweight for a faster webcam loop.
         with mp_hands.Hands(
             static_image_mode=False,
             max_num_hands=1,
@@ -115,6 +136,7 @@ def main() -> None:
                 now = time.monotonic()
                 current_label: str | None = None
                 confidence = 0.0
+                confidence_margin = 0.0
 
                 if results.multi_hand_landmarks:
                     hand = results.multi_hand_landmarks[0]
@@ -123,17 +145,29 @@ def main() -> None:
 
                     normalized = normalize_hand(hand)
                     feature = make_feature_vector(normalized, side).reshape(1, -1)
-                    probabilities = model.predict_proba(feature)[0]
-                    best_index = int(np.argmax(probabilities))
-                    current_label = str(model.classes_[best_index])
-                    confidence = float(probabilities[best_index])
+                    frame_probabilities = model.predict_proba(feature)[0]
+                    probability_history.append(frame_probabilities)
+                    averaged_probabilities = np.mean(np.stack(probability_history), axis=0)
 
-                    if confidence < CONFIDENCE_THRESHOLD or current_label not in supported:
-                        current_label = None
+                    best_index = int(np.argmax(averaged_probabilities))
+                    confidence = float(averaged_probabilities[best_index])
+                    if len(averaged_probabilities) > 1:
+                        second_best = float(np.partition(averaged_probabilities, -2)[-2])
+                        confidence_margin = confidence - second_best
+                    else:
+                        confidence_margin = confidence
+
+                    predicted_label = str(model.classes_[best_index])
+                    if (
+                        confidence < CONFIDENCE_THRESHOLD
+                        or confidence_margin < MIN_CONFIDENCE_MARGIN
+                        or predicted_label not in supported
+                    ):
                         prediction_text = "Uncertain - adjust hand / lighting"
                         candidate_label = None
                         candidate_since = 0.0
                     else:
+                        current_label = predicted_label
                         prediction_text = current_label
                         if current_label != candidate_label:
                             candidate_label = current_label
@@ -142,8 +176,8 @@ def main() -> None:
                         stable = (now - candidate_since) >= STABILITY_SECONDS
                         cooldown_finished = (now - last_insert_time) >= COOLDOWN_SECONDS
 
-                        # A stable different sign can re-arm the recognizer. The same
-                        # letter requires a short no-hand/neutral pause before it repeats.
+                        # A different stable sign can follow immediately. Repeating the
+                        # same letter still requires a brief hand-removal/neutral pause.
                         if (
                             not armed
                             and stable
@@ -164,6 +198,7 @@ def main() -> None:
                     prediction_text = "No hand detected"
                     candidate_label = None
                     candidate_since = 0.0
+                    probability_history.clear()
                     if neutral_since is None:
                         neutral_since = now
                     elif (now - neutral_since) >= NEUTRAL_REARM_SECONDS:
