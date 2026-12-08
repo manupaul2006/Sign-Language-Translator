@@ -6,3 +6,4 @@ outputs/*.json
 outputs/*.csv
 outputs/*.txt
 asl_dataset/*
+dataset/*
