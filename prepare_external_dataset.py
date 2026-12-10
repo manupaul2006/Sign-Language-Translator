@@ -21,7 +21,7 @@ import cv2
 import mediapipe as mp
 import numpy as np
 
-from asl.features import MAX_HANDS, normalize_hands_scene
+from isl.features import MAX_HANDS, normalize_hands_scene
 
 
 ROOT = Path(__file__).resolve().parent

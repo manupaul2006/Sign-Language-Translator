@@ -13,15 +13,15 @@ import joblib
 import mediapipe as mp
 import numpy as np
 
-from asl.features import (
+from isl.features import (
     FEATURE_COUNT,
     MAX_HANDS,
     make_dual_feature_vectors,
     make_two_hand_feature_vector,
     normalize_hands_scene,
 )
-from asl.text_buffer import TextBuffer
-from asl.tts import SpeechEngine, WordSpeechTracker
+from isl.text_buffer import TextBuffer
+from isl.tts import SpeechEngine, WordSpeechTracker
 
 
 ROOT = Path(__file__).resolve().parent

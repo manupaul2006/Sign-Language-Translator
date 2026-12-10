@@ -7,3 +7,4 @@ outputs/*.csv
 outputs/*.txt
 isl_ds/*
 dataset/*
+venv/

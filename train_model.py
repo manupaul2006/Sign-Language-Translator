@@ -24,7 +24,7 @@ from sklearn.neural_network import MLPClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from asl.features import (
+from isl.features import (
     FEATURE_COUNT,
     MAX_HANDS,
     make_two_hand_feature_vector,
