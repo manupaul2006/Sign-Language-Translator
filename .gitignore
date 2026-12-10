@@ -8,3 +8,8 @@ outputs/*.txt
 isl_ds/*
 dataset/*
 venv/
+venv/
+.venv/
+__pycache__/
+*.pyc
+isl_ds/
